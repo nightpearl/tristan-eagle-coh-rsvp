@@ -67,7 +67,7 @@ export async function onRequestGet({ params, env }) {
   // Follow-up list is added by hand in D1 (table "followups"); the page still works if it's missing.
   try {
     ({ results: followups } = await env.DB.prepare(
-      `SELECT name, note, created_at FROM followups WHERE done = 0 ORDER BY name COLLATE NOCASE`
+      `SELECT id, name, note, status, created_at, updated_at FROM followups WHERE done = 0 ORDER BY name COLLATE NOCASE`
     ).all());
   } catch (e) {
     console.error("Follow-up list failed", e);
@@ -76,6 +76,37 @@ export async function onRequestGet({ params, env }) {
   return new Response(render(rows, followups), {
     headers: { "Content-Type": "text/html; charset=utf-8", ...PRIVATE_HEADERS },
   });
+}
+
+const FOLLOW_STATUSES = ["", "yes", "no", "maybe"];
+
+// POST /guests/<key>  body {"id": 3, "status": "yes"|"no"|"maybe"|""} — sets a follow-up's answer.
+export async function onRequestPost({ params, env, request }) {
+  const key = String(params.key ?? "");
+  if (!key || key.length > 100 || !sameHex(await sha256Hex(key), KEY_SHA256)) return notFound();
+  // Only accept saves made from this page.
+  const origin = request.headers.get("Origin");
+  if (origin && origin !== new URL(request.url).origin) return notFound();
+
+  const json = (body, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...PRIVATE_HEADERS } });
+
+  let body;
+  try { body = await request.json(); } catch { return json({ error: "Bad request" }, 400); }
+  const id = Number(body?.id);
+  const status = String(body?.status ?? "");
+  if (!Number.isInteger(id) || id < 1 || !FOLLOW_STATUSES.includes(status)) return json({ error: "Bad request" }, 400);
+
+  try {
+    const r = await env.DB.prepare(
+      `UPDATE followups SET status = ?, updated_at = datetime('now') WHERE id = ? AND done = 0`
+    ).bind(status, id).run();
+    if (!r.meta?.changes) return json({ error: "Not found" }, 404);
+  } catch (e) {
+    console.error("Follow-up save failed", e);
+    return json({ error: "Couldn't save" }, 500);
+  }
+  return json({ ok: true, status, saved: when(new Date().toISOString().slice(0, 19).replace("T", " ")) });
 }
 
 export function onRequest() {
@@ -111,9 +142,18 @@ export function render(rows, followups = []) {
       <div class="top"><span class="name">${esc(r.first_name)} ${esc(r.last_name)}</span></div>${msg(r)}
       <p class="meta">${replied(r)}</p></li>`).join("");
 
-  const followCards = followups.map((f) => `<li class="card follow" data-s="${esc(`${f.name} ${f.note ?? ""}`.toLowerCase())}">
-      <div class="top"><span class="name">${esc(f.name)}</span></div>
-      ${f.note ? `<p class="note">${esc(f.note)}</p>` : ""}</li>`).join("");
+  const fCount = (s) => followups.filter((f) => (f.status || "") === s).length;
+  const followSummary = `${fCount("yes")} yes · ${fCount("no")} no · ${fCount("maybe")} maybe · ${fCount("")} to ask`;
+  const statusLabel = { "": "Not asked yet", yes: "Yes", no: "No", maybe: "Maybe" };
+  const followCards = followups.map((f) => {
+    const st = f.status || "";
+    const opts = FOLLOW_STATUSES.map((s) => `<option value="${s}"${s === st ? " selected" : ""}>${statusLabel[s]}</option>`).join("");
+    return `<li class="card follow" data-st="${st}" data-s="${esc(`${f.name} ${f.note ?? ""}`.toLowerCase())}">
+      <div class="top"><span class="name">${esc(f.name)}</span>
+        <select class="fsel" data-id="${f.id}" aria-label="Answer for ${esc(f.name)}">${opts}</select></div>
+      ${f.note ? `<p class="note">${esc(f.note)}</p>` : ""}
+      <p class="meta fmeta">${f.updated_at && st ? `Marked ${esc(statusLabel[st])} ${esc(when(f.updated_at))}` : ""}</p></li>`;
+  }).join("");
 
   return `<!doctype html>
 <html lang="en">
@@ -174,6 +214,13 @@ export function render(rows, followups = []) {
   .empty { color:var(--muted); }
   .follow { border-left:4px solid var(--gold); }
   .note { margin:6px 0 0; font-size:15px; color:var(--muted); overflow-wrap:anywhere; }
+  .fsel { flex:none; font:600 15px var(--body); color:var(--ink); background:var(--surface); border:1px solid var(--line);
+    border-radius:8px; padding:6px 8px; min-height:36px; }
+  .follow[data-st=yes] { border-left-color:#2f8f4e; } .follow[data-st=yes] .fsel { background:#2f8f4e; color:#fff; border-color:#2f8f4e; }
+  .follow[data-st=no] { border-left-color:#b23b3b; } .follow[data-st=no] .fsel { background:#b23b3b; color:#fff; border-color:#b23b3b; }
+  .follow[data-st=maybe] { border-left-color:var(--navy); } .follow[data-st=maybe] .fsel { background:var(--navy); color:var(--on-navy); border-color:var(--navy); }
+  .fmeta:empty { display:none; }
+  .fmeta.err { color:#b23b3b; }
   footer { color:var(--muted); font-size:13px; }
   @media print { input[type=search] { display:none; } .card { break-inside:avoid; } header { border-bottom-width:2px; } }
 </style>
@@ -199,7 +246,7 @@ export function render(rows, followups = []) {
     ${yes.length ? `<ul>${yesCards}</ul>` : `<p class="empty">No one yet.</p>`}</section>
   <section id="no-sec"><h2>Can't make it <small>${no.length}</small></h2>
     ${no.length ? `<ul>${noCards}</ul>` : `<p class="empty">No declines.</p>`}</section>
-  <section id="follow-sec"><h2>Follow up <small>${followups.length}</small></h2>
+  <section id="follow-sec"><h2>Follow up <small id="f-sum">${followSummary}</small></h2>
     ${followups.length ? `<ul>${followCards}</ul>` : `<p class="empty">No one to follow up with.</p>`}</section>
   <footer>Live from the RSVP site. Emails are kept private and not shown here.</footer>
 </div></main>
@@ -230,6 +277,42 @@ export function render(rows, followups = []) {
     apply();
   }));
   q.addEventListener("input", apply);
+
+  // Follow-up answers save as soon as one is picked.
+  const fLabel = { "": "Not asked yet", yes: "Yes", no: "No", maybe: "Maybe" };
+  function fSummary() {
+    const n = (s) => document.querySelectorAll('.follow[data-st="' + s + '"]').length;
+    document.getElementById("f-sum").textContent =
+      n("yes") + " yes · " + n("no") + " no · " + n("maybe") + " maybe · " + n("") + " to ask";
+  }
+  document.querySelectorAll(".fsel").forEach((sel) => {
+    let prev = sel.value;
+    sel.addEventListener("change", async () => {
+      const card = sel.closest(".follow");
+      const meta = card.querySelector(".fmeta");
+      meta.classList.remove("err");
+      meta.textContent = "Saving…";
+      sel.disabled = true;
+      try {
+        const res = await fetch(location.pathname, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: Number(sel.dataset.id), status: sel.value }),
+        });
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok || !out.ok) throw new Error(out.error || "Couldn't save");
+        prev = sel.value;
+        card.dataset.st = sel.value;
+        meta.textContent = sel.value ? "Marked " + fLabel[sel.value] + " " + out.saved : "";
+        fSummary();
+      } catch (e) {
+        sel.value = prev;
+        meta.classList.add("err");
+        meta.textContent = "Couldn't save. Check your connection and try again.";
+      } finally {
+        sel.disabled = false;
+      }
+    });
+  });
 </script>
 </body>
 </html>`;
