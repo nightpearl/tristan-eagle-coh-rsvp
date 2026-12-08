@@ -78,7 +78,7 @@ export async function onRequestGet({ params, env }) {
   });
 }
 
-const FOLLOW_STATUSES = ["", "yes", "no", "maybe"];
+const FOLLOW_STATUSES = ["", "pending", "yes", "no", "maybe"];
 
 // POST /guests/<key>  body {"id": 3, "status": "yes"|"no"|"maybe"|""} — sets a follow-up's answer.
 export async function onRequestPost({ params, env, request }) {
@@ -144,7 +144,7 @@ export function render(rows, followups = []) {
 
   const fCount = (s) => followups.filter((f) => (f.status || "") === s).length;
   const answeredSummary = `${fCount("yes")} yes · ${fCount("no")} no · ${fCount("maybe")} maybe`;
-  const statusLabel = { "": "Not asked yet", yes: "Yes", no: "No", maybe: "Maybe" };
+  const statusLabel = { "": "Not asked yet", pending: "Pending", yes: "Yes", no: "No", maybe: "Maybe" };
   const followCard = (f) => {
     const st = f.status || "";
     const opts = FOLLOW_STATUSES.map((s) => `<option value="${s}"${s === st ? " selected" : ""}>${statusLabel[s]}</option>`).join("");
@@ -155,8 +155,11 @@ export function render(rows, followups = []) {
       <p class="meta fmeta">${f.updated_at && st ? `Marked ${esc(statusLabel[st])} ${esc(when(f.updated_at))}` : ""}</p></li>`;
   };
   // Once someone has an answer they drop off the to-ask list into a collapsed "Answered" list.
+  // "Pending" = reminder emailed, waiting to hear back. They get their own visible group.
   const openFollow = followups.filter((f) => !f.status);
-  const answered = followups.filter((f) => f.status);
+  const pending = followups.filter((f) => f.status === "pending");
+  const answered = followups.filter((f) => f.status && f.status !== "pending");
+  const pendingCards = pending.map(followCard).join("");
   // Troop leaders from the save-the-date email get their own group.
   const openLeaders = openFollow.filter((f) => f.grp === "leader");
   const openOthers = openFollow.filter((f) => f.grp !== "leader");
@@ -227,6 +230,9 @@ export function render(rows, followups = []) {
     border-radius:8px; padding:6px 8px; min-height:36px; }
   .follow[data-st=yes] { border-left-color:#2f8f4e; } .follow[data-st=yes] .fsel { background:#2f8f4e; color:#fff; border-color:#2f8f4e; }
   .follow[data-st=no] { border-left-color:#b23b3b; } .follow[data-st=no] .fsel { background:#b23b3b; color:#fff; border-color:#b23b3b; }
+  .follow[data-st=pending] { border-left-color:var(--muted); border-style:dashed solid dashed dashed; }
+  .follow[data-st=pending] .fsel { background:var(--gold-soft); border-color:var(--gold); }
+  #follow-sec h3.pend-h { margin-top:24px; color:var(--ink); }
   .follow[data-st=maybe] { border-left-color:var(--navy); } .follow[data-st=maybe] .fsel { background:var(--navy); color:var(--on-navy); border-color:var(--navy); }
   .fmeta:empty { display:none; }
   #follow-sec h3 { font:600 13px/1 var(--body); letter-spacing:.12em; text-transform:uppercase; color:var(--muted); margin:16px 0 8px; }
@@ -269,6 +275,8 @@ export function render(rows, followups = []) {
     <h3>Troop leaders <small id="f-n-leader">${openLeaders.length}</small></h3>
     <ul id="f-list-leader">${leaderCards}</ul>
     <p class="empty" id="f-empty"${openFollow.length ? " hidden" : ""}>No one left to follow up with.</p>
+    <h3 class="pend-h">Pending · emailed, waiting to hear back <small id="f-n-pend">${pending.length}</small></h3>
+    <ul id="f-pend-list">${pendingCards}</ul>
     <details class="answered"${answered.length ? "" : " hidden"} id="f-ans">
       <summary>Answered <small id="f-sum">${answeredSummary}</small></summary>
       <ul id="f-ans-list">${answeredCards}</ul>
@@ -304,19 +312,21 @@ export function render(rows, followups = []) {
   q.addEventListener("input", apply);
 
   // Follow-up answers save as soon as one is picked.
-  const fLabel = { "": "Not asked yet", yes: "Yes", no: "No", maybe: "Maybe" };
+  const fLabel = { "": "Not asked yet", pending: "Pending", yes: "Yes", no: "No", maybe: "Maybe" };
   function fSummary() {
     const n = (s) => document.querySelectorAll('.follow[data-st="' + s + '"]').length;
     document.getElementById("f-open").textContent = n("") + " to ask";
     document.getElementById("f-n-other").textContent = document.getElementById("f-list").children.length;
     document.getElementById("f-n-leader").textContent = document.getElementById("f-list-leader").children.length;
+    document.getElementById("f-n-pend").textContent = n("pending");
     document.getElementById("f-empty").hidden = n("") > 0;
     document.getElementById("f-sum").textContent = n("yes") + " yes · " + n("no") + " no · " + n("maybe") + " maybe";
     document.getElementById("f-ans").hidden = n("yes") + n("no") + n("maybe") === 0;
   }
   // Move a card to the right list, keeping each list in name order.
   function place(card) {
-    const list = document.getElementById(card.dataset.st ? "f-ans-list" : card.dataset.g === "leader" ? "f-list-leader" : "f-list");
+    const st = card.dataset.st;
+    const list = document.getElementById(st === "pending" ? "f-pend-list" : st ? "f-ans-list" : card.dataset.g === "leader" ? "f-list-leader" : "f-list");
     const name = card.querySelector(".name").textContent.toLowerCase();
     const after = [...list.children].find((c) => c !== card && c.querySelector(".name").textContent.toLowerCase() > name);
     list.insertBefore(card, after || null);

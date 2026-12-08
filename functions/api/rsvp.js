@@ -106,6 +106,18 @@ export async function onRequestPost({ request, env }) {
             value.party.scout, value.party.parent, value.party.family, value.party.friend)
       .run();
 
+    // If this person is on the family's follow-up list (matched by email), record their answer there
+    // so they drop out of "Pending" / "Follow up". Never let this block the RSVP itself.
+    try {
+      await env.DB.prepare(
+        `UPDATE followups SET status = ?, updated_at = datetime('now')
+         WHERE done = 0 AND status IN ('', 'pending', 'maybe')
+           AND instr(',' || lower(emails) || ',', ',' || ? || ',') > 0`
+      ).bind(value.attending ? "yes" : "no", value.email).run();
+    } catch (e) {
+      console.error("Follow-up sync failed", e);
+    }
+
     return json({ ok: true, updated: Boolean(existing) });
   } catch (e) {
     console.error("RSVP save failed", e);
