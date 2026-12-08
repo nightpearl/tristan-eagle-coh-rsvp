@@ -89,8 +89,9 @@ export function render(rows) {
   const search = (r) => esc(`${r.first_name} ${r.last_name} ${r.message ?? ""}`.toLowerCase());
 
   const yesCards = yes.map((r) => {
-    const parts = CATS.filter((c) => r[c.col] > 0).map((c) => `<span class="chip">${r[c.col]} ${esc(c.label)}</span>`).join("");
-    return `<li class="card" data-s="${search(r)}">
+    const parts = CATS.filter((c) => r[c.col] > 0).map((c) => `<span class="chip" data-cat="${c.col}">${r[c.col]} ${esc(c.label)}</span>`).join("");
+    const cats = CATS.filter((c) => r[c.col] > 0).map((c) => c.col).join(" ");
+    return `<li class="card" data-s="${search(r)}" data-c="${cats}">
       <div class="top"><span class="name">${esc(r.first_name)} ${esc(r.last_name)}</span><span class="n" title="People in party">${r.guests}</span></div>
       <div class="chips">${parts}</div>${msg(r)}
       <p class="meta">${replied(r)}</p></li>`;
@@ -135,8 +136,13 @@ export function render(rows) {
   .stat .v { font:700 30px/1 var(--display); }
   .stat .k { font-size:13px; color:var(--muted); margin-top:4px; }
   .stat.big { background:var(--gold-soft); border-color:transparent; }
-  .cats { display:flex; flex-wrap:wrap; gap:6px 16px; color:var(--muted); font-size:14px; margin:-12px 0 0; }
-  .cats b { color:var(--ink); }
+  .cats { display:flex; flex-wrap:wrap; gap:8px; margin:-12px 0 0; }
+  .cat { font:600 14px/1 var(--body); color:var(--ink); background:var(--surface); border:1px solid var(--line);
+    border-radius:999px; padding:9px 14px; cursor:pointer; min-height:36px; }
+  .cat b { font-weight:700; margin-left:4px; }
+  .cat[aria-pressed=true] { background:var(--navy); border-color:var(--navy); color:var(--on-navy); }
+  .cat:focus-visible { outline:2px solid var(--gold); outline-offset:2px; }
+  .chip.on { background:var(--gold); color:#14213a; font-weight:600; }
   input[type=search] { width:100%; font:inherit; padding:10px 12px; border-radius:8px; border:1px solid var(--line);
     background:var(--surface); color:var(--ink); }
   h2 { font:700 24px/1.1 var(--display); text-transform:uppercase; letter-spacing:.03em; margin:0 0 10px; }
@@ -168,20 +174,43 @@ export function render(rows) {
     <div class="stat"><div class="v">${yes.length}</div><div class="k">Households coming</div></div>
     <div class="stat"><div class="v">${no.length}</div><div class="k">Can't make it</div></div>
   </section>
-  <p class="cats">${byCat.map((c) => `<span>${esc(c.label)} <b>${c.n}</b></span>`).join("")}</p>
+  <div class="cats" role="group" aria-label="Filter by group">
+    <button type="button" class="cat" data-cat="" aria-pressed="true">All <b>${total}</b></button>
+    ${byCat.map((c) => `<button type="button" class="cat" data-cat="${c.col}" aria-pressed="false">${esc(c.label)} <b>${c.n}</b></button>`).join("")}
+  </div>
   <input type="search" id="q" placeholder="Search names or messages" aria-label="Search names or messages">
-  <section><h2>Coming <small>${yes.length} households · ${total} people</small></h2>
+  <section><h2>Coming <small id="yes-sum" data-all="${yes.length} households · ${total} people">${yes.length} households · ${total} people</small></h2>
     ${yes.length ? `<ul>${yesCards}</ul>` : `<p class="empty">No one yet.</p>`}</section>
-  <section><h2>Can't make it <small>${no.length}</small></h2>
+  <section id="no-sec"><h2>Can't make it <small>${no.length}</small></h2>
     ${no.length ? `<ul>${noCards}</ul>` : `<p class="empty">No declines.</p>`}</section>
   <footer>Live from the RSVP site. Emails are kept private and not shown here.</footer>
 </div></main>
 <script>
   const q = document.getElementById("q");
-  q.addEventListener("input", () => {
+  const btns = document.querySelectorAll(".cat");
+  const sum = document.getElementById("yes-sum");
+  const noSec = document.getElementById("no-sec");
+  let cat = "";
+  function apply() {
     const t = q.value.trim().toLowerCase();
-    document.querySelectorAll(".card").forEach((c) => { c.hidden = t && !c.dataset.s.includes(t); });
-  });
+    document.querySelectorAll(".card").forEach((c) => {
+      const inCat = !cat || (c.dataset.c || "").split(" ").includes(cat);
+      c.hidden = !inCat || (t && !c.dataset.s.includes(t));
+    });
+    // Declines have no group, so hide them while a group is picked.
+    noSec.hidden = !!cat;
+    const b = document.querySelector('.cat[data-cat="' + cat + '"]');
+    document.querySelectorAll(".chip").forEach((ch) => ch.classList.toggle("on", !!cat && ch.dataset.cat === cat));
+    if (!cat) { sum.textContent = sum.dataset.all; return; }
+    const n = document.querySelectorAll('.card[data-c~="' + cat + '"]').length;
+    sum.textContent = n + (n === 1 ? " household · " : " households · ") + b.querySelector("b").textContent + " " + b.firstChild.textContent.trim();
+  }
+  btns.forEach((b) => b.addEventListener("click", () => {
+    cat = b.dataset.cat === cat ? "" : b.dataset.cat;
+    btns.forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.cat === cat)));
+    apply();
+  }));
+  q.addEventListener("input", apply);
 </script>
 </body>
 </html>`;
