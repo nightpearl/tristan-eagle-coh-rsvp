@@ -49,6 +49,7 @@ export async function onRequestGet({ params, env }) {
   if (!key || key.length > 100 || !sameHex(await sha256Hex(key), KEY_SHA256)) return notFound();
 
   let rows;
+  let followups = [];
   try {
     ({ results: rows } = await env.DB.prepare(
       `SELECT first_name, last_name, attending, guests, n_scout, n_parent, n_family, n_friend,
@@ -63,7 +64,16 @@ export async function onRequestGet({ params, env }) {
     });
   }
 
-  return new Response(render(rows), {
+  // Follow-up list is added by hand in D1 (table "followups"); the page still works if it's missing.
+  try {
+    ({ results: followups } = await env.DB.prepare(
+      `SELECT name, note, created_at FROM followups WHERE done = 0 ORDER BY name COLLATE NOCASE`
+    ).all());
+  } catch (e) {
+    console.error("Follow-up list failed", e);
+  }
+
+  return new Response(render(rows, followups), {
     headers: { "Content-Type": "text/html; charset=utf-8", ...PRIVATE_HEADERS },
   });
 }
@@ -72,7 +82,7 @@ export function onRequest() {
   return notFound();
 }
 
-export function render(rows) {
+export function render(rows, followups = []) {
   const yes = rows.filter((r) => r.attending === 1);
   const no = rows.filter((r) => r.attending !== 1);
   const total = yes.reduce((t, r) => t + (r.guests || 0), 0);
@@ -100,6 +110,10 @@ export function render(rows) {
   const noCards = no.map((r) => `<li class="card" data-s="${search(r)}">
       <div class="top"><span class="name">${esc(r.first_name)} ${esc(r.last_name)}</span></div>${msg(r)}
       <p class="meta">${replied(r)}</p></li>`).join("");
+
+  const followCards = followups.map((f) => `<li class="card follow" data-s="${esc(`${f.name} ${f.note ?? ""}`.toLowerCase())}">
+      <div class="top"><span class="name">${esc(f.name)}</span></div>
+      ${f.note ? `<p class="note">${esc(f.note)}</p>` : ""}</li>`).join("");
 
   return `<!doctype html>
 <html lang="en">
@@ -158,6 +172,8 @@ export function render(rows) {
   .msg { margin:8px 0 0; font-style:italic; overflow-wrap:anywhere; white-space:pre-line; }
   .meta { margin:6px 0 0; font-size:12px; color:var(--muted); }
   .empty { color:var(--muted); }
+  .follow { border-left:4px solid var(--gold); }
+  .note { margin:6px 0 0; font-size:15px; color:var(--muted); overflow-wrap:anywhere; }
   footer { color:var(--muted); font-size:13px; }
   @media print { input[type=search] { display:none; } .card { break-inside:avoid; } header { border-bottom-width:2px; } }
 </style>
@@ -183,6 +199,8 @@ export function render(rows) {
     ${yes.length ? `<ul>${yesCards}</ul>` : `<p class="empty">No one yet.</p>`}</section>
   <section id="no-sec"><h2>Can't make it <small>${no.length}</small></h2>
     ${no.length ? `<ul>${noCards}</ul>` : `<p class="empty">No declines.</p>`}</section>
+  <section id="follow-sec"><h2>Follow up <small>${followups.length}</small></h2>
+    ${followups.length ? `<ul>${followCards}</ul>` : `<p class="empty">No one to follow up with.</p>`}</section>
   <footer>Live from the RSVP site. Emails are kept private and not shown here.</footer>
 </div></main>
 <script>
@@ -199,6 +217,7 @@ export function render(rows) {
     });
     // Declines have no group, so hide them while a group is picked.
     noSec.hidden = !!cat;
+    document.getElementById("follow-sec").hidden = !!cat;
     const b = document.querySelector('.cat[data-cat="' + cat + '"]');
     document.querySelectorAll(".chip").forEach((ch) => ch.classList.toggle("on", !!cat && ch.dataset.cat === cat));
     if (!cat) { sum.textContent = sum.dataset.all; return; }
