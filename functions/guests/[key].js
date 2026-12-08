@@ -143,9 +143,9 @@ export function render(rows, followups = []) {
       <p class="meta">${replied(r)}</p></li>`).join("");
 
   const fCount = (s) => followups.filter((f) => (f.status || "") === s).length;
-  const followSummary = `${fCount("yes")} yes · ${fCount("no")} no · ${fCount("maybe")} maybe · ${fCount("")} to ask`;
+  const answeredSummary = `${fCount("yes")} yes · ${fCount("no")} no · ${fCount("maybe")} maybe`;
   const statusLabel = { "": "Not asked yet", yes: "Yes", no: "No", maybe: "Maybe" };
-  const followCards = followups.map((f) => {
+  const followCard = (f) => {
     const st = f.status || "";
     const opts = FOLLOW_STATUSES.map((s) => `<option value="${s}"${s === st ? " selected" : ""}>${statusLabel[s]}</option>`).join("");
     return `<li class="card follow" data-st="${st}" data-s="${esc(`${f.name} ${f.note ?? ""}`.toLowerCase())}">
@@ -153,7 +153,12 @@ export function render(rows, followups = []) {
         <select class="fsel" data-id="${f.id}" aria-label="Answer for ${esc(f.name)}">${opts}</select></div>
       ${f.note ? `<p class="note">${esc(f.note)}</p>` : ""}
       <p class="meta fmeta">${f.updated_at && st ? `Marked ${esc(statusLabel[st])} ${esc(when(f.updated_at))}` : ""}</p></li>`;
-  }).join("");
+  };
+  // Once someone has an answer they drop off the to-ask list into a collapsed "Answered" list.
+  const openFollow = followups.filter((f) => !f.status);
+  const answered = followups.filter((f) => f.status);
+  const openCards = openFollow.map(followCard).join("");
+  const answeredCards = answered.map(followCard).join("");
 
   return `<!doctype html>
 <html lang="en">
@@ -220,6 +225,11 @@ export function render(rows, followups = []) {
   .follow[data-st=no] { border-left-color:#b23b3b; } .follow[data-st=no] .fsel { background:#b23b3b; color:#fff; border-color:#b23b3b; }
   .follow[data-st=maybe] { border-left-color:var(--navy); } .follow[data-st=maybe] .fsel { background:var(--navy); color:var(--on-navy); border-color:var(--navy); }
   .fmeta:empty { display:none; }
+  .answered { margin-top:16px; }
+  .answered summary { cursor:pointer; font:700 18px/1.2 var(--display); text-transform:uppercase; letter-spacing:.03em;
+    color:var(--muted); padding:8px 0; }
+  .answered summary small { font:600 14px var(--body); text-transform:none; letter-spacing:0; margin-left:6px; }
+  .answered ul { margin-top:8px; }
   .fmeta.err { color:#b23b3b; }
   footer { color:var(--muted); font-size:13px; }
   @media print { input[type=search] { display:none; } .card { break-inside:avoid; } header { border-bottom-width:2px; } }
@@ -246,8 +256,13 @@ export function render(rows, followups = []) {
     ${yes.length ? `<ul>${yesCards}</ul>` : `<p class="empty">No one yet.</p>`}</section>
   <section id="no-sec"><h2>Can't make it <small>${no.length}</small></h2>
     ${no.length ? `<ul>${noCards}</ul>` : `<p class="empty">No declines.</p>`}</section>
-  <section id="follow-sec"><h2>Follow up <small id="f-sum">${followSummary}</small></h2>
-    ${followups.length ? `<ul>${followCards}</ul>` : `<p class="empty">No one to follow up with.</p>`}</section>
+  <section id="follow-sec"><h2>Follow up <small id="f-open">${openFollow.length} to ask</small></h2>
+    <ul id="f-list">${openCards}</ul>
+    <p class="empty" id="f-empty"${openFollow.length ? " hidden" : ""}>No one left to follow up with.</p>
+    <details class="answered"${answered.length ? "" : " hidden"} id="f-ans">
+      <summary>Answered <small id="f-sum">${answeredSummary}</small></summary>
+      <ul id="f-ans-list">${answeredCards}</ul>
+    </details></section>
   <footer>Live from the RSVP site. Emails are kept private and not shown here.</footer>
 </div></main>
 <script>
@@ -282,8 +297,17 @@ export function render(rows, followups = []) {
   const fLabel = { "": "Not asked yet", yes: "Yes", no: "No", maybe: "Maybe" };
   function fSummary() {
     const n = (s) => document.querySelectorAll('.follow[data-st="' + s + '"]').length;
-    document.getElementById("f-sum").textContent =
-      n("yes") + " yes · " + n("no") + " no · " + n("maybe") + " maybe · " + n("") + " to ask";
+    document.getElementById("f-open").textContent = n("") + " to ask";
+    document.getElementById("f-empty").hidden = n("") > 0;
+    document.getElementById("f-sum").textContent = n("yes") + " yes · " + n("no") + " no · " + n("maybe") + " maybe";
+    document.getElementById("f-ans").hidden = n("yes") + n("no") + n("maybe") === 0;
+  }
+  // Move a card to the right list, keeping each list in name order.
+  function place(card) {
+    const list = document.getElementById(card.dataset.st ? "f-ans-list" : "f-list");
+    const name = card.querySelector(".name").textContent.toLowerCase();
+    const after = [...list.children].find((c) => c !== card && c.querySelector(".name").textContent.toLowerCase() > name);
+    list.insertBefore(card, after || null);
   }
   document.querySelectorAll(".fsel").forEach((sel) => {
     let prev = sel.value;
@@ -303,6 +327,7 @@ export function render(rows, followups = []) {
         prev = sel.value;
         card.dataset.st = sel.value;
         meta.textContent = sel.value ? "Marked " + fLabel[sel.value] + " " + out.saved : "";
+        place(card);
         fSummary();
       } catch (e) {
         sel.value = prev;
