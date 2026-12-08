@@ -67,7 +67,7 @@ export async function onRequestGet({ params, env }) {
   // Follow-up list is added by hand in D1 (table "followups"); the page still works if it's missing.
   try {
     ({ results: followups } = await env.DB.prepare(
-      `SELECT id, name, note, status, created_at, updated_at FROM followups WHERE done = 0 ORDER BY name COLLATE NOCASE`
+      `SELECT id, name, note, status, grp, created_at, updated_at FROM followups WHERE done = 0 ORDER BY name COLLATE NOCASE`
     ).all());
   } catch (e) {
     console.error("Follow-up list failed", e);
@@ -148,7 +148,7 @@ export function render(rows, followups = []) {
   const followCard = (f) => {
     const st = f.status || "";
     const opts = FOLLOW_STATUSES.map((s) => `<option value="${s}"${s === st ? " selected" : ""}>${statusLabel[s]}</option>`).join("");
-    return `<li class="card follow" data-st="${st}" data-s="${esc(`${f.name} ${f.note ?? ""}`.toLowerCase())}">
+    return `<li class="card follow" data-st="${st}" data-g="${f.grp === "leader" ? "leader" : ""}" data-s="${esc(`${f.name} ${f.note ?? ""}`.toLowerCase())}">
       <div class="top"><span class="name">${esc(f.name)}</span>
         <select class="fsel" data-id="${f.id}" aria-label="Answer for ${esc(f.name)}">${opts}</select></div>
       ${f.note ? `<p class="note">${esc(f.note)}</p>` : ""}
@@ -157,7 +157,11 @@ export function render(rows, followups = []) {
   // Once someone has an answer they drop off the to-ask list into a collapsed "Answered" list.
   const openFollow = followups.filter((f) => !f.status);
   const answered = followups.filter((f) => f.status);
-  const openCards = openFollow.map(followCard).join("");
+  // Troop leaders from the save-the-date email get their own group.
+  const openLeaders = openFollow.filter((f) => f.grp === "leader");
+  const openOthers = openFollow.filter((f) => f.grp !== "leader");
+  const openCards = openOthers.map(followCard).join("");
+  const leaderCards = openLeaders.map(followCard).join("");
   const answeredCards = answered.map(followCard).join("");
 
   return `<!doctype html>
@@ -225,6 +229,9 @@ export function render(rows, followups = []) {
   .follow[data-st=no] { border-left-color:#b23b3b; } .follow[data-st=no] .fsel { background:#b23b3b; color:#fff; border-color:#b23b3b; }
   .follow[data-st=maybe] { border-left-color:var(--navy); } .follow[data-st=maybe] .fsel { background:var(--navy); color:var(--on-navy); border-color:var(--navy); }
   .fmeta:empty { display:none; }
+  #follow-sec h3 { font:600 13px/1 var(--body); letter-spacing:.12em; text-transform:uppercase; color:var(--muted); margin:16px 0 8px; }
+  #follow-sec h3 small { font-size:13px; letter-spacing:0; margin-left:4px; }
+  #follow-sec h2 + h3 { margin-top:4px; }
   .answered { margin-top:16px; }
   .answered summary { cursor:pointer; font:700 18px/1.2 var(--display); text-transform:uppercase; letter-spacing:.03em;
     color:var(--muted); padding:8px 0; }
@@ -257,7 +264,10 @@ export function render(rows, followups = []) {
   <section id="no-sec"><h2>Can't make it <small>${no.length}</small></h2>
     ${no.length ? `<ul>${noCards}</ul>` : `<p class="empty">No declines.</p>`}</section>
   <section id="follow-sec"><h2>Follow up <small id="f-open">${openFollow.length} to ask</small></h2>
+    <h3>Family &amp; friends <small id="f-n-other">${openOthers.length}</small></h3>
     <ul id="f-list">${openCards}</ul>
+    <h3>Troop leaders <small id="f-n-leader">${openLeaders.length}</small></h3>
+    <ul id="f-list-leader">${leaderCards}</ul>
     <p class="empty" id="f-empty"${openFollow.length ? " hidden" : ""}>No one left to follow up with.</p>
     <details class="answered"${answered.length ? "" : " hidden"} id="f-ans">
       <summary>Answered <small id="f-sum">${answeredSummary}</small></summary>
@@ -298,13 +308,15 @@ export function render(rows, followups = []) {
   function fSummary() {
     const n = (s) => document.querySelectorAll('.follow[data-st="' + s + '"]').length;
     document.getElementById("f-open").textContent = n("") + " to ask";
+    document.getElementById("f-n-other").textContent = document.getElementById("f-list").children.length;
+    document.getElementById("f-n-leader").textContent = document.getElementById("f-list-leader").children.length;
     document.getElementById("f-empty").hidden = n("") > 0;
     document.getElementById("f-sum").textContent = n("yes") + " yes · " + n("no") + " no · " + n("maybe") + " maybe";
     document.getElementById("f-ans").hidden = n("yes") + n("no") + n("maybe") === 0;
   }
   // Move a card to the right list, keeping each list in name order.
   function place(card) {
-    const list = document.getElementById(card.dataset.st ? "f-ans-list" : "f-list");
+    const list = document.getElementById(card.dataset.st ? "f-ans-list" : card.dataset.g === "leader" ? "f-list-leader" : "f-list");
     const name = card.querySelector(".name").textContent.toLowerCase();
     const after = [...list.children].find((c) => c !== card && c.querySelector(".name").textContent.toLowerCase() > name);
     list.insertBefore(card, after || null);

@@ -42,5 +42,6 @@ CREATE TABLE IF NOT EXISTS followups (
   done INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   status TEXT NOT NULL DEFAULT '',  -- '', 'yes', 'no', 'maybe' (set from the guest list page)
+  grp TEXT NOT NULL DEFAULT '',     -- 'leader' = troop leaders group; '' = family & friends
   updated_at TEXT
 );
