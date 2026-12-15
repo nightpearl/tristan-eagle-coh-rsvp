@@ -44,9 +44,48 @@ function when(utc) {
 const notFound = () =>
   new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain", ...PRIVATE_HEADERS } });
 
-export async function onRequestGet({ params, env }) {
+const PHOTO_EXT = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif", "image/heic": "heic", "image/heif": "heif" };
+const photoExt = (p) => (/\.([a-z0-9]{2,5})$/i.exec(p.object_key || "")?.[1] || PHOTO_EXT[p.content_type] || "jpg").toLowerCase();
+
+// GET /guests/<key>?photo=<id> — one uploaded photo, streamed from the private R2 bucket.
+async function servePhoto(env, idParam) {
+  const id = Number(idParam);
+  if (!Number.isInteger(id) || id < 1) return notFound();
+  const row = await env.DB.prepare("SELECT object_key, content_type FROM photos WHERE id = ?").bind(id).first();
+  if (!row) return notFound();
+  const obj = await env.PHOTOS.get(row.object_key);
+  if (!obj) return notFound();
+  return new Response(obj.body, {
+    headers: {
+      "Content-Type": row.content_type || obj.httpMetadata?.contentType || "application/octet-stream",
+      "Content-Length": String(obj.size),
+      ...PRIVATE_HEADERS,
+    },
+  });
+}
+
+export async function onRequestGet({ params, env, request }) {
   const key = String(params.key ?? "");
   if (!key || key.length > 100 || !sameHex(await sha256Hex(key), KEY_SHA256)) return notFound();
+
+  const photoParam = new URL(request.url).searchParams.get("photo");
+  if (photoParam !== null) {
+    try {
+      return await servePhoto(env, photoParam);
+    } catch (e) {
+      console.error("Photo download failed", e);
+      return new Response("Couldn't load that photo.", { status: 500, headers: { "Content-Type": "text/plain", ...PRIVATE_HEADERS } });
+    }
+  }
+
+  let photos = [];
+  try {
+    ({ results: photos } = await env.DB.prepare(
+      "SELECT id, object_key, name, caption, content_type, size_bytes, created_at FROM photos ORDER BY created_at, id"
+    ).all());
+  } catch (e) {
+    console.error("Photo list failed", e);
+  }
 
   let rows;
   let followups = [];
@@ -73,7 +112,7 @@ export async function onRequestGet({ params, env }) {
     console.error("Follow-up list failed", e);
   }
 
-  return new Response(render(rows, followups), {
+  return new Response(render(rows, followups, photos), {
     headers: { "Content-Type": "text/html; charset=utf-8", ...PRIVATE_HEADERS },
   });
 }
@@ -113,7 +152,27 @@ export function onRequest() {
   return notFound();
 }
 
-export function render(rows, followups = []) {
+export function render(rows, followups = [], photos = []) {
+  // Photos: one zip file name per photo, "01 Marge Blenker 2026-11-20.jpg"; captions go in a text file.
+  const safe = (s) => String(s ?? "").replace(/[^A-Za-z0-9 ._-]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 60) || "Guest";
+  const pad = String(photos.length).length < 2 ? 2 : String(photos.length).length;
+  const photoList = photos.map((p, i) => ({
+    id: p.id,
+    file: `${String(i + 1).padStart(pad, "0")} ${safe(p.name)} ${String(p.created_at).slice(0, 10)}.${photoExt(p)}`,
+    name: p.name || "",
+    caption: p.caption || "",
+    when: when(p.created_at),
+    at: String(p.created_at),
+  }));
+  const totalMB = (photos.reduce((t, p) => t + (p.size_bytes || 0), 0) / 1048576).toFixed(0);
+  const uploaders = [];
+  for (const p of photos) {
+    const u = uploaders.find((x) => x.name === (p.name || ""));
+    if (u) u.n++; else uploaders.push({ name: p.name || "", n: 1, last: p.created_at });
+    if (u) u.last = p.created_at;
+  }
+  const photoJson = JSON.stringify(photoList).replace(/</g, "\\u003c");
+
   const yes = rows.filter((r) => r.attending === 1);
   const no = rows.filter((r) => r.attending !== 1);
   const total = yes.reduce((t, r) => t + (r.guests || 0), 0);
@@ -244,6 +303,18 @@ export function render(rows, followups = []) {
   .answered summary small { font:600 14px var(--body); text-transform:none; letter-spacing:0; margin-left:6px; }
   .answered ul { margin-top:8px; }
   .fmeta.err { color:#b23b3b; }
+  .photos { background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .photos .row { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px 16px; }
+  .photos h2 { margin:0; }
+  .dl { font:600 15px/1 var(--body); background:var(--navy); color:var(--on-navy); border:0; border-radius:8px;
+    padding:12px 16px; min-height:44px; cursor:pointer; }
+  .dl:disabled { opacity:.6; cursor:progress; }
+  .dl:focus-visible { outline:2px solid var(--gold); outline-offset:2px; }
+  .photos .meta { font-size:13px; }
+  .photos .meta.err { color:#b23b3b; }
+  .ups { margin:10px 0 0; font-size:14px; color:var(--muted); }
+  .ups summary { cursor:pointer; }
+  .ups ul { margin-top:6px; gap:4px; }
   footer { color:var(--muted); font-size:13px; }
   @media print { input[type=search] { display:none; } .card { break-inside:avoid; } header { border-bottom-width:2px; } }
 </style>
@@ -259,6 +330,15 @@ export function render(rows, followups = []) {
     <div class="stat big"><div class="v">${total}</div><div class="k">People coming</div></div>
     <div class="stat"><div class="v">${yes.length}</div><div class="k">Households coming</div></div>
     <div class="stat"><div class="v">${no.length}</div><div class="k">Can't make it</div></div>
+  </section>
+  <section class="photos" id="photo-sec" aria-labelledby="photo-h">
+    <div class="row">
+      <h2 id="photo-h">Photos <small>${photos.length ? `${photos.length} from ${uploaders.length} ${uploaders.length === 1 ? "person" : "people"} · ${totalMB} MB` : "none yet"}</small></h2>
+      ${photos.length ? `<button type="button" class="dl" id="dl">Download all (.zip)</button>` : ""}
+    </div>
+    <p class="meta" id="dl-status" aria-live="polite"></p>
+    ${photos.length ? `<details class="ups"><summary>Who shared photos</summary><ul>${uploaders
+      .map((u) => `<li>${esc(u.name || "Guest")} · ${u.n} ${u.n === 1 ? "photo" : "photos"} · ${esc(when(u.last))}</li>`).join("")}</ul></details>` : ""}
   </section>
   <div class="cats" role="group" aria-label="Filter by group">
     <button type="button" class="cat" data-cat="" aria-pressed="true">All <b>${total}</b></button>
@@ -298,6 +378,7 @@ export function render(rows, followups = []) {
     // Declines have no group, so hide them while a group is picked.
     noSec.hidden = !!cat;
     document.getElementById("follow-sec").hidden = !!cat;
+    document.getElementById("photo-sec").hidden = !!cat;
     const b = document.querySelector('.cat[data-cat="' + cat + '"]');
     document.querySelectorAll(".chip").forEach((ch) => ch.classList.toggle("on", !!cat && ch.dataset.cat === cat));
     if (!cat) { sum.textContent = sum.dataset.all; return; }
@@ -359,6 +440,96 @@ export function render(rows, followups = []) {
         sel.disabled = false;
       }
     });
+  });
+
+  // Download all photos: fetch each one from this page's private link and build a .zip in the browser
+  // (stored, not recompressed: photos are already compressed). Captions go in a text file inside the zip.
+  const PHOTOS = ${photoJson};
+  const dlBtn = document.getElementById("dl");
+  const dlStatus = document.getElementById("dl-status");
+  const CRC_T = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+    return t;
+  })();
+  function crc32(bytes) {
+    let c = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) c = CRC_T[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+  function dosTime(at) {
+    const d = new Date(String(at).replace(" ", "T") + "Z");
+    if (Number.isNaN(d.getTime())) return { time: 0, date: 33 };
+    return {
+      time: (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1),
+      date: ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate(),
+    };
+  }
+  function makeZip(files) {
+    const enc = new TextEncoder();
+    const parts = [];
+    const central = [];
+    let offset = 0;
+    for (const f of files) {
+      const name = enc.encode(f.name);
+      const crc = crc32(f.data);
+      const { time, date } = dosTime(f.at);
+      const h = new DataView(new ArrayBuffer(30));
+      h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 0, true);
+      h.setUint16(10, time, true); h.setUint16(12, date, true); h.setUint32(14, crc, true);
+      h.setUint32(18, f.data.length, true); h.setUint32(22, f.data.length, true); h.setUint16(26, name.length, true); h.setUint16(28, 0, true);
+      parts.push(h, name, f.data);
+      const c = new DataView(new ArrayBuffer(46));
+      c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true);
+      c.setUint16(10, 0, true); c.setUint16(12, time, true); c.setUint16(14, date, true); c.setUint32(16, crc, true);
+      c.setUint32(20, f.data.length, true); c.setUint32(24, f.data.length, true); c.setUint16(28, name.length, true);
+      c.setUint32(42, offset, true);
+      central.push(c, name);
+      offset += 30 + name.length + f.data.length;
+    }
+    const cdSize = central.reduce((t, p) => t + p.byteLength, 0);
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+    end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+    return new Blob([...parts, ...central, end], { type: "application/zip" });
+  }
+  if (dlBtn) dlBtn.addEventListener("click", async () => {
+    dlBtn.disabled = true;
+    dlStatus.classList.remove("err");
+    const files = [];
+    const failed = [];
+    try {
+      for (let i = 0; i < PHOTOS.length; i++) {
+        const p = PHOTOS[i];
+        dlStatus.textContent = "Getting photo " + (i + 1) + " of " + PHOTOS.length + "…";
+        try {
+          const res = await fetch(location.pathname + "?photo=" + p.id, { cache: "no-store" });
+          if (!res.ok) throw new Error(res.status);
+          files.push({ name: p.file, at: p.at, data: new Uint8Array(await res.arrayBuffer()) });
+        } catch (e) { failed.push(p.file); }
+      }
+      if (!files.length) throw new Error("none");
+      const NL = String.fromCharCode(13, 10);
+      const lines = ["Photos shared on the RSVP site for Tristan's Eagle Court of Honor", ""];
+      PHOTOS.forEach((p) => lines.push(p.file + NL + "  Shared by " + (p.name || "Guest") + ", " + p.when + " Central" + (p.caption ? NL + "  " + p.caption : "") + (failed.includes(p.file) ? NL + "  (couldn't download this one)" : "")));
+      files.push({ name: "Captions.txt", at: PHOTOS[PHOTOS.length - 1].at, data: new TextEncoder().encode(lines.join(NL) + NL) });
+      dlStatus.textContent = "Making the zip…";
+      const blob = makeZip(files);
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "Tristan Eagle COH photos.zip";
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      dlStatus.textContent = failed.length
+        ? "Downloaded " + (files.length - 1) + " photos. " + failed.length + " couldn't be fetched; try again for those."
+        : "Downloaded all " + (files.length - 1) + " photos.";
+      if (failed.length) dlStatus.classList.add("err");
+    } catch (e) {
+      dlStatus.classList.add("err");
+      dlStatus.textContent = "Couldn't download the photos. Check your connection and try again.";
+    } finally {
+      dlBtn.disabled = false;
+    }
   });
 </script>
 </body>
